@@ -344,6 +344,7 @@ public class Lot {
                 String testPlate = lotList.get(i).getFilledBy().getLicencePlate();
                 if(searchPlate.equals(testPlate)) {
                     found = "Vehicle found in space " + i;
+                    return found;
                 }
             }
         }

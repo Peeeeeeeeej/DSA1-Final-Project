@@ -19,7 +19,8 @@ import java.util.Map;
 // It serves the web/ folder and answers the page's requests using ParkingSystem.
 public class ParkingServer {
 
-    private static final int PORT = 8080;
+    // 8080 unless started with -Dport=NNNN (handy for running a second copy)
+    private static final int PORT = Integer.getInteger("port", 8080);
     private static final ParkingSystem system = new ParkingSystem();
     private static Path webDir;
 
@@ -77,6 +78,30 @@ public class ParkingServer {
             system.reset();
             send(ex, 200, "application/json", "{\"status\":\"reset\"}");
         });
+        // Simulation tab: its own lots, separate from the map above
+        Simulation sim = new Simulation(webDir.getParent().resolve("src/Parking/Lots/Lot.java"));
+        server.createContext("/api/sim/source", ex -> send(ex, 200, "application/json", sim.sourceJson()));
+        server.createContext("/api/sim/state", ex -> send(ex, 200, "application/json", sim.stateJson()));
+        server.createContext("/api/sim/reset", ex -> {
+            sim.reset(toInt(form(ex).get("prefill"), 0));
+            send(ex, 200, "application/json", sim.stateJson());
+        });
+        server.createContext("/api/sim/arrive", ex -> {
+            Map<String, String> f = form(ex);
+            send(ex, 200, "application/json", sim.arrive(f.get("designation"), !"false".equals(f.get("handicap"))));
+        });
+        server.createContext("/api/sim/enqueue", ex -> {
+            Map<String, String> f = form(ex);
+            send(ex, 200, "application/json", sim.enqueue(f.get("plate"), toInt(f.get("lot"), -1)));
+        });
+        server.createContext("/api/sim/process", ex ->
+                send(ex, 200, "application/json", sim.process(toInt(form(ex).get("lot"), -1))));
+        server.createContext("/api/sim/exit", ex ->
+                send(ex, 200, "application/json", sim.exitRequest(form(ex).get("plate"))));
+        server.createContext("/api/sim/processExit", ex ->
+                send(ex, 200, "application/json", sim.processExit(toInt(form(ex).get("lot"), -1))));
+        server.createContext("/api/sim/search", ex -> send(ex, 200, "application/json", sim.search()));
+
         server.createContext("/", ParkingServer::serveFile);
 
         server.start();

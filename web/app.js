@@ -600,6 +600,9 @@ function showView(name) {
   });
   $("view-map").hidden = name !== "map";
   $("view-dev").hidden = name !== "dev";
+  $("view-sim").hidden = name !== "sim";
+  $("undoBtn").hidden = name === "sim"; // undo is for the Map/Dev lots, not the simulation
+  if (window.Sim) window.Sim.onShow(name === "sim");
 }
 
 // ---------- wiring ----------

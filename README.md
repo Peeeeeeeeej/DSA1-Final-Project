@@ -282,7 +282,9 @@ A browser GUI for the parking system. The Java code runs as a small local web se
 |------|---------|
 | `Parking.server.ParkingServer` | Starts the web server (Java's built-in `HttpServer`, no libraries) and serves `web/` |
 | `Parking.server.ParkingSystem` | The 8 lots (100, 80, 70, 60, 60, 50, 40, 40 spaces) and the park, leave, search and Dev rules |
+| `Parking.server.Simulation` | The Simulation tab's own 8 lots, and the trace of which `Lot.java` lines ran for each car |
 | `web/index.html`, `styles.css`, `app.js` | The map, hover popups, park form, Dev tab and light/dark mode |
+| `web/sim.js` | The Simulation tab: moving cars and the code walk-through |
 
 Parking rules on the website:
 - A car parks in its designation's section of the lot it was clicked on, then overflows into that lot's general spaces.
@@ -299,3 +301,15 @@ Other website features:
 - Leaving a car asks for confirmation first.
 - The page checks the server every 3 seconds, so several open tabs stay in sync.
 - The **Dev** tab has campus stats (parked and turned away per group), an occupancy-over-time chart, preset buttons, number boxes next to the sliders, and random departures that go through each lot's outgoing queue.
+
+### Simulation tab
+
+An animated campus day that walks through the real code. It uses its own 8 lots, so it never changes the cars on the Map tab.
+- Cars drive in on the roads, wait in a lot's **incoming queue** at the gate, park in a stall, stay a while, wait in the **outgoing queue**, then drive off.
+- Every car goes through the `Lot` methods: `isFull` → `addIncoming` → `removeIncoming` → `parkVehicle`, then `parkInSection` for general overflow. Cars leave through `addOutgoing` → `removeOutgoing`, and now and then a random car is looked up with `searchByPlate`.
+- If a lot has no room, the car is sent to the lot with the most room for it, or turned away when the campus is full.
+- The **code walk-through** shows the `Lot.java` method that's running, highlights the current line, and explains it in plain English (e.g. `filledStudent (12) >= nStudentSpaces (27)? false`). The server reads `Lot.java` itself to find the line numbers, so they stay right when the file changes. Click a car to follow it.
+- **Styles:** Normal day, Morning rush / evening exit, Special event (a wave of visitors), and Algorithm focus (one car at a time; the map waits for each line of code).
+- **Controls:** Play/Pause (space bar), Step (→ key, one line of code at a time), speed, arrivals per hour, average stay, and "lots start full" to try full lots straight away.
+- A table shows each lot's incoming and outgoing queues and its counters (`filledStudent` / `nStudentSpaces`, and so on), and the live stats say how many spaces the last step checked.
+- To run a second copy of the server, start it with `-Dport=8081` (the default is 8080).
