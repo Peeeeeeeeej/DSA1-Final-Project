@@ -1,7 +1,10 @@
 package BinarySearchTree;
 
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.util.ArrayList;
+import java.util.Scanner;
+import java.util.StringTokenizer;
 
 /** An index of the words in a text file and the lines they appear on. */
 public class IndexTree {
@@ -14,7 +17,19 @@ public class IndexTree {
      * @throws FileNotFoundException if the file cannot be opened
      */
     public IndexTree(String filename) throws FileNotFoundException {
-        // TODO
+        index = new BinarySearchTree<Word>();
+        Scanner scanner = new Scanner(new File(filename));
+        int lineNumber = 1;
+
+        while (scanner.hasNextLine()) {
+            // break the line into words, separated by spaces or tabs
+            StringTokenizer words = new StringTokenizer(scanner.nextLine());
+            while (words.hasMoreTokens()) {
+                addRecord(words.nextToken().toLowerCase(), lineNumber);
+            }
+            lineNumber++;
+        }
+        scanner.close();
     }
 
     /**
