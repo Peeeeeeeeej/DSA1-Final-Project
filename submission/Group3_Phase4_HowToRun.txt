@@ -1,0 +1,25 @@
+Group 3 - Phase 4 - How to run the code
+Needs Java 17 or newer. No extra libraries.
+
+Each question has a SourceCode folder and a TestingCode folder. The tester needs the
+source code, so for each question copy the contents of both folders into one project
+folder. Mark "src" as the sources folder (IntelliJ), then run the class listed below
+with the project folder as the working directory.
+
+Question 1 - Circular linked list
+  Source:  CircularList.java (the design is in CircularList-UML.png)
+  Tester:  CircularLinkedList.CircularListTester
+
+Question 2 - Index tree
+  Source:  BinaryTree.java, SearchTree.java, BinarySearchTree.java, IndexTree.java
+  Tester:  BinarySearchTree.IndexTreeTester
+  Input:   input.txt (must be in the project folder, next to src)
+
+Question 3 - Campus parking
+  Source:  src/Parking (Java) and web (the website)
+  Program: Parking.server.ParkingServer, then open http://localhost:8080
+  Tester:  Parking.ParkingTester
+  Data:    src/Parking/data/vehicles.csv and lots.csv (load them from the Dev tab)
+  More details are in README.md.
+
+Each tester prints PASS or FAIL for every check.
