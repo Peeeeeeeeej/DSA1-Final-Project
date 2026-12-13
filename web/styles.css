@@ -480,3 +480,19 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px colo
   .park-buttons { grid-template-columns: 1fr; }
   .undo-btn span { display: none; }
 }
+
+/* ---------- waiting list ---------- */
+.wait-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 260px; overflow-y: auto; font-size: 13px; }
+.wait-list li { display: flex; align-items: center; gap: 8px; padding: 6px 4px 6px 0; border-bottom: 1px solid var(--border); }
+.wait-list li:last-child { border-bottom: 0; }
+.w-pos { min-width: 22px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.w-plate { font-family: ui-monospace, Consolas, monospace; font-weight: 700; }
+.w-icons { display: flex; align-items: center; gap: 4px; flex: 1; }
+.w-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.sim-wait-area { fill: var(--building); stroke: var(--accent); stroke-width: 2; stroke-dasharray: 7 5; }
+
+/* ---------- dataset ---------- */
+.file-row { display: grid; grid-template-columns: 70px minmax(0, 1fr); align-items: center; gap: 10px; margin-bottom: 8px; font-size: 14px; }
+.file-row input { width: 100%; font-size: 13px; }
+#dataCard .dev-block p { margin-bottom: 12px; }
+#dataCard .result { margin: 0; }

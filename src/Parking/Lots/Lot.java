@@ -82,6 +82,25 @@ public class Lot {
         }
     }
 
+    // a lot with exactly these spaces, in order (used when a lots.csv dataset is loaded)
+    public Lot(List<String> spaceTypes) {
+        this.size = spaceTypes.size();
+        this.lotList = new ArrayList<>(size);
+        incoming = new LinkedList<>();
+        outgoing = new LinkedList<>();
+
+        for (String type : spaceTypes) {
+            switch (type) {
+                case "FacultySpace":  lotList.add(new FacultySpace());  nFacultySpaces++;  break;
+                case "ServiceSpace":  lotList.add(new ServiceSpace());  nServiceSpaces++;  break;
+                case "StudentSpace":  lotList.add(new StudentSpace());  nStudentSpaces++;  break;
+                case "VisitorSpace":  lotList.add(new VisitorSpace());  nVisitorSpaces++;  break;
+                case "HandicapSpace": lotList.add(new HandicapSpace()); nHandicapSpaces++; break;
+                default:              lotList.add(new Space());         nGeneralSpaces++;
+            }
+        }
+    }
+
     public int getSize() {
         return size;
     }

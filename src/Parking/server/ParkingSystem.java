@@ -3,6 +3,9 @@ package Parking.server;
 import Parking.Lots.Lot;
 import Parking.Lots.Space;
 import Parking.Vehicles.*;
+import Parking.data.DatasetReader;
+import Parking.waiting.WaitingCar;
+import Parking.waiting.WaitingList;
 
 import java.util.*;
 
@@ -16,11 +19,16 @@ public class ParkingSystem {
 
     private final Random random = new Random();
     private List<Lot> lots = new ArrayList<>();
+    private List<List<String>> datasetLots = null; // space types per lot from a loaded lots.csv, or null = LOT_SIZES
 
     // plate -> where the car is, so finding a car is O(1) instead of scanning every lot
     private final HashMap<String, Vehicle> vehiclesByPlate = new HashMap<>();
     private final HashMap<String, Integer> lotByPlate = new HashMap<>();
     private final HashMap<String, String> sectionByPlate = new HashMap<>();
+
+    // cars waiting for a space when campus is full for them (priority queue)
+    private final WaitingList waiting = new WaitingList();
+    private static final int WAITING_SHOWN = 100; // most cars sent to the page at once
 
     // newest first, capped so it doesn't grow forever
     private final LinkedList<String> log = new LinkedList<>();
@@ -30,8 +38,10 @@ public class ParkingSystem {
     private final Deque<Action> undoStack = new ArrayDeque<>();
     private static final int UNDO_LIMIT = 50;
 
-    // stats: cars that couldn't be parked anywhere, by group (handicapped cars count as "handicap")
+    // stats: cars that couldn't be parked and didn't wait, by group (handicapped cars count as "handicap")
     private final Map<String, Integer> turnedAway = new LinkedHashMap<>();
+    // their plates, so asking twice counts once, and joining the waiting list takes the count back
+    private final Set<String> turnedAwayPlates = new HashSet<>();
 
     // occupancy history for the chart: total cars parked after each change
     private final List<Integer> history = new ArrayList<>();
@@ -48,6 +58,12 @@ public class ParkingSystem {
 
     private void buildLots() {
         lots = new ArrayList<>();
+        if (datasetLots != null) {
+            for (List<String> spaceTypes : datasetLots) {
+                lots.add(new Lot(spaceTypes));
+            }
+            return;
+        }
         for (int size : LOT_SIZES) {
             lots.add(new Lot(size));
         }
@@ -55,6 +71,7 @@ public class ParkingSystem {
 
     private void clearStats() {
         for (String g : GROUPS) turnedAway.put(g, 0);
+        turnedAwayPlates.clear();
         history.clear();
     }
 
@@ -69,7 +86,9 @@ public class ParkingSystem {
     }
 
     private void countTurnedAway(Vehicle v) {
-        turnedAway.merge(group(v), 1, Integer::sum);
+        if (turnedAwayPlates.add(v.getLicencePlate())) {
+            turnedAway.merge(group(v), 1, Integer::sum);
+        }
     }
 
     // ---------- undo actions ----------
@@ -84,11 +103,15 @@ public class ParkingSystem {
         List<String> parked = new ArrayList<>(); // undo = remove these cars
         List<LeftCar> left = new ArrayList<>();  // undo = put these cars back
         Map<String, Integer> turnedAway = new HashMap<>(); // undo = take these back out of the stats
+        List<String> joined = new ArrayList<>();     // undo = take these off the waiting list
+        List<WaitingCar> served = new ArrayList<>(); // undo = back from their space to the waiting list
+        List<WaitingCar> quit = new ArrayList<>();   // undo = put these back on the waiting list
         Action(String label) { this.label = label; }
     }
 
     private void pushUndo(Action a) {
-        if (a.parked.isEmpty() && a.left.isEmpty() && a.turnedAway.isEmpty()) return;
+        if (a.parked.isEmpty() && a.left.isEmpty() && a.turnedAway.isEmpty()
+                && a.joined.isEmpty() && a.quit.isEmpty()) return;
         undoStack.push(a);
         if (undoStack.size() > UNDO_LIMIT) undoStack.removeLast();
     }
@@ -96,12 +119,13 @@ public class ParkingSystem {
     // ---------- results sent back to the website ----------
 
     public static class Result {
-        public String status;   // parked, full, handicapFull, error, left, found, notFound, undone
+        public String status;   // parked, full, handicapFull, waiting, error, left, found, notFound, undone
         public String message;
         public int lot = -1;    // lot index the car parked in
         public String section;
         public String plate;
         public boolean canParkHere;              // handicapFull: another section in this lot is open
+        public boolean canWait;                  // nothing on campus fits this car: it can join the waiting list
         public List<int[]> suggestions = new ArrayList<>(); // {lotIndex, openSpots}
     }
 
@@ -138,7 +162,7 @@ public class ParkingSystem {
                     r.suggestions.add(new int[]{i, lots.get(i).openSpaces("handicap")});
                 }
             }
-            if (!r.canParkHere && r.suggestions.isEmpty()) countTurnedAway(v);
+            checkCampusFull(v, r);
             return r;
         }
 
@@ -161,8 +185,25 @@ public class ParkingSystem {
                 r.suggestions.add(new int[]{i, open});
             }
         }
-        if (r.suggestions.isEmpty()) countTurnedAway(v);
+        checkCampusFull(v, r);
         return r;
+    }
+
+    // if no open space on campus fits this car, offer the waiting list
+    private void checkCampusFull(Vehicle v, Result r) {
+        if (!hasRoomFor(v)) {
+            r.canWait = true;
+            countTurnedAway(v); // taken back if the car joins the waiting list
+        }
+    }
+
+    // O(number of lots), using each lot's counters
+    private boolean hasRoomFor(Vehicle v) {
+        for (Lot lot : lots) {
+            if (!lot.isSectionFull(v.getDesignation()) || !lot.isSectionFull("general")) return true;
+            if (v.isHandicapped() && !lot.isSectionFull("handicap")) return true;
+        }
+        return false;
     }
 
     // "Park me anywhere": picks the lot with the most room for this car, then parks normally
@@ -260,6 +301,7 @@ public class ParkingSystem {
         vehiclesByPlate.put(plate, v);
         lotByPlate.put(plate, lotIdx);
         sectionByPlate.put(plate, section);
+        turnedAwayPlates.remove(plate);
     }
 
     private Vehicle makeVehicle(String type, String plate, String designation, boolean ev, boolean handicapped) {
@@ -274,6 +316,69 @@ public class ParkingSystem {
     private Result error(Result r, String message) {
         r.status = "error";
         r.message = message;
+        return r;
+    }
+
+    // ---------- waiting list ----------
+
+    // puts a car on the waiting list; only allowed when nothing on campus fits it
+    public synchronized Result joinWaiting(String type, String plate, String designation,
+                                           boolean ev, boolean handicapped) {
+        Result r = new Result();
+        Vehicle v;
+        try {
+            v = makeVehicle(type, plate, designation, ev, handicapped);
+        } catch (IllegalArgumentException e) {
+            return error(r, e.getMessage());
+        }
+        String p = v.getLicencePlate();
+        if (hasRoomFor(v)) {
+            Vehicle.releasePlate(p);
+            return error(r, "A space just opened up for this car, so it doesn't need to wait. Try parking again.");
+        }
+        Action a = new Action(p + " joined the waiting list");
+        a.joined.add(p);
+        if (turnedAwayPlates.remove(p)) {
+            turnedAway.merge(group(v), -1, Integer::sum);
+            a.turnedAway.put(group(v), -1);
+        }
+        WaitingCar car = waiting.add(v);
+        r.status = "waiting";
+        r.plate = p;
+        r.message = p + " is number " + waiting.position(car) + " on the waiting list.";
+        addLog(p + " joined the waiting list");
+        pushUndo(a);
+        changed();
+        return r;
+    }
+
+    // Call after spaces open up: parks waiting cars in priority order.
+    // This runs after every departure, so a waiting car never sits there while a space it can use is
+    // open. That also means a new arrival can't take a space ahead of someone who is waiting for it.
+    private void serveWaiting(Action a) {
+        a.served = waiting.serve(capacity() - totalParked(), this::parkAnywhere);
+        if (a.served.size() > 5) {
+            addLog(a.served.size() + " cars from the waiting list parked");
+            return;
+        }
+        for (WaitingCar car : a.served) {
+            addLog(car.getPlate() + " from the waiting list parked in Lot " + (lotByPlate.get(car.getPlate()) + 1));
+        }
+    }
+
+    // a waiting car gives up its place
+    private Result quitWaiting(WaitingCar car, Result r) {
+        String p = car.getPlate();
+        waiting.remove(p);
+        Vehicle.releasePlate(p);
+        r.status = "left";
+        r.plate = p;
+        r.message = p + " left the waiting list.";
+        addLog(r.message.substring(0, r.message.length() - 1));
+        Action a = new Action(p + " left the waiting list");
+        a.quit.add(car);
+        pushUndo(a);
+        changed();
         return r;
     }
 
@@ -302,6 +407,10 @@ public class ParkingSystem {
     public synchronized Result leave(String plate) {
         Result r = new Result();
         String p = plate == null ? "" : plate.trim().toUpperCase();
+        WaitingCar waitingCar = waiting.find(p);
+        if (waitingCar != null) {
+            return quitWaiting(waitingCar, r);
+        }
         LeftCar gone = removeCar(p);
         if (gone == null) {
             return error(r, "No parked car has plate " + p + ".");
@@ -313,6 +422,10 @@ public class ParkingSystem {
         addLog(p + " left Lot " + (gone.lot + 1));
         Action a = new Action(p + " left Lot " + (gone.lot + 1));
         a.left.add(gone);
+        serveWaiting(a);
+        for (WaitingCar car : a.served) {
+            r.message += " " + car.getPlate() + " from the waiting list took the space.";
+        }
         pushUndo(a);
         changed();
         return r;
@@ -323,6 +436,12 @@ public class ParkingSystem {
         String p = plate == null ? "" : plate.trim().toUpperCase();
         Vehicle v = vehiclesByPlate.get(p);
         r.plate = p;
+        WaitingCar waitingCar = waiting.find(p);
+        if (waitingCar != null) {
+            r.status = "waiting";
+            r.message = p + " is number " + waiting.position(waitingCar) + " on the waiting list.";
+            return r;
+        }
         if (v == null) {
             r.status = "notFound";
             r.message = p + " is not parked on campus.";
@@ -349,6 +468,19 @@ public class ParkingSystem {
         int removed = 0, restored = 0, failed = 0;
         for (Map.Entry<String, Integer> e : a.turnedAway.entrySet()) {
             turnedAway.merge(e.getKey(), -e.getValue(), Integer::sum);
+        }
+        // cars that came off the waiting list go back to it first, which frees the spaces they took
+        for (WaitingCar car : a.served) {
+            if (removeCar(car.getPlate()) == null) { failed++; continue; }
+            Vehicle.reservePlate(car.getPlate());
+            waiting.putBack(car);
+        }
+        for (String plate : a.joined) {
+            if (waiting.remove(plate) != null) Vehicle.releasePlate(plate);
+        }
+        for (WaitingCar car : a.quit) {
+            if (Vehicle.reservePlate(car.getPlate())) waiting.putBack(car);
+            else failed++;
         }
         for (String plate : a.parked) {
             if (removeCar(plate) != null) removed++;
@@ -397,29 +529,29 @@ public class ParkingSystem {
         }
 
         Action a = new Action("Dev added " + wanted.size() + " cars");
-        int parked = 0, away = 0;
+        int parked = 0, wait = 0;
         while (!arrivals.isEmpty()) {
             Vehicle v = arrivals.poll();
-            if (devPlace(v)) {
+            if (parkAnywhere(v)) {
                 parked++;
                 a.parked.add(v.getLicencePlate());
             } else {
-                Vehicle.releasePlate(v.getLicencePlate());
-                countTurnedAway(v);
-                a.turnedAway.merge(group(v), 1, Integer::sum);
-                away++;
+                waiting.add(v); // campus is full for this car
+                a.joined.add(v.getLicencePlate());
+                wait++;
             }
         }
-        addLog("Dev: added " + wanted.size() + " cars (" + parked + " parked, " + away + " turned away)");
+        addLog("Dev: added " + wanted.size() + " cars (" + parked + " parked, " + wait + " waiting)");
         pushUndo(a);
         changed();
-        return new int[]{wanted.size(), parked, away};
+        return new int[]{wanted.size(), parked, wait};
     }
 
     // random lot with room. First choice goes through the team's methods:
     // pick a random lot where isFull(v) is false, then addIncoming/removeIncoming (parkVehicle).
     // If no lot has room there: handicapped cars try their designation's section, then everyone tries general.
-    private boolean devPlace(Vehicle v) {
+    // Used for Dev cars and for cars coming off the waiting list.
+    private boolean parkAnywhere(Vehicle v) {
         List<Integer> open = new ArrayList<>();
         for (int i = 0; i < lots.size(); i++) {
             if (!lots.get(i).isFull(v)) open.add(i);
@@ -455,7 +587,8 @@ public class ParkingSystem {
     }
 
     // removes 'count' random parked cars, each through its lot's outgoing queue
-    public synchronized int devLeave(int count) {
+    // returns {cars that left, waiting cars that took the spaces}
+    public synchronized int[] devLeave(int count) {
         List<String> plates = new ArrayList<>(vehiclesByPlate.keySet());
         Collections.shuffle(plates, random);
         int n = Math.min(count, plates.size());
@@ -465,9 +598,10 @@ public class ParkingSystem {
             if (gone != null) a.left.add(gone);
         }
         addLog("Dev: " + a.left.size() + " random cars left");
+        serveWaiting(a);
         pushUndo(a);
         changed();
-        return a.left.size();
+        return new int[]{a.left.size(), a.served.size()};
     }
 
     private String randomType(int[] mix) {
@@ -480,17 +614,74 @@ public class ParkingSystem {
     }
 
     public synchronized void reset() {
+        emptyEverything();
+        addLog("All lots reset to empty");
+        changed();
+    }
+
+    // goes back to the website's own 8 lots after a lots.csv was loaded
+    public synchronized void useStandardLots() {
+        datasetLots = null;
+        emptyEverything();
+        addLog("Switched back to the standard lots");
+        changed();
+    }
+
+    // Replaces everything with a dataset. Either text can be blank: no lots file keeps the current
+    // lots, and no vehicles file just sets up empty lots. Both files are checked before anything
+    // changes, so a bad file leaves the campus as it was. Returns the result as JSON.
+    public synchronized String loadDataset(String vehiclesCsv, String lotsCsv) {
+        boolean hasCars = vehiclesCsv != null && !vehiclesCsv.trim().isEmpty();
+        boolean hasLots = lotsCsv != null && !lotsCsv.trim().isEmpty();
+        List<DatasetReader.VehicleRow> rows = new ArrayList<>();
+        try {
+            if (!hasCars && !hasLots) throw new IllegalArgumentException("Choose a vehicles file, a lots file, or both.");
+            List<List<String>> newLots = hasLots ? DatasetReader.readLots(lotsCsv) : datasetLots;
+            if (hasCars) rows = DatasetReader.readVehicles(vehiclesCsv);
+            datasetLots = newLots;
+        } catch (IllegalArgumentException e) {
+            return "{\"status\":\"error\",\"message\":" + Json.str(e.getMessage()) + "}";
+        }
+        emptyEverything();
+        changed();
+
+        // cars arrive in file order; any that don't fit join the waiting list
+        int parked = 0, skipped = 0;
+        for (DatasetReader.VehicleRow row : rows) {
+            Vehicle v;
+            try {
+                v = makeVehicle(row.type, row.plate, row.designation, row.ev, row.handicapped);
+            } catch (IllegalArgumentException e) {
+                skipped++; // the Simulation tab happens to be using this plate
+                continue;
+            }
+            if (parkAnywhere(v)) parked++;
+            else waiting.add(v);
+        }
+        String message = "Loaded "
+                + (hasLots ? lots.size() + (lots.size() == 1 ? " lot (" : " lots (") + capacity() + " spaces)" : "")
+                + (hasLots && hasCars ? " and " : "")
+                + (hasCars ? rows.size() + (rows.size() == 1 ? " vehicle: " : " vehicles: ") + parked + " parked, " + waiting.size() + " waiting" : "")
+                + (skipped > 0 ? ", " + skipped + " skipped (plate in use in the simulation)" : "") + ".";
+        addLog("Dataset: " + message.substring(0, message.length() - 1));
+        changed();
+        return "{\"status\":\"loaded\",\"message\":" + Json.str(message) + "}";
+    }
+
+    private void emptyEverything() {
         for (String plate : vehiclesByPlate.keySet()) {
             Vehicle.releasePlate(plate);
         }
+        for (WaitingCar car : waiting.inOrder()) {
+            Vehicle.releasePlate(car.getPlate());
+        }
+        waiting.clear();
         vehiclesByPlate.clear();
         lotByPlate.clear();
         sectionByPlate.clear();
         undoStack.clear(); // a reset can't be undone
         buildLots();
         clearStats();
-        addLog("All lots reset to empty");
-        changed();
     }
 
     private void addLog(String line) {
@@ -511,7 +702,8 @@ public class ParkingSystem {
     }
 
     public synchronized String stateJson() {
-        StringBuilder sb = new StringBuilder("{\"version\":").append(version).append(",\"lots\":[");
+        StringBuilder sb = new StringBuilder("{\"version\":").append(version)
+                .append(",\"datasetLots\":").append(datasetLots != null).append(",\"lots\":[");
         for (int i = 0; i < lots.size(); i++) {
             Lot lot = lots.get(i);
             if (i > 0) sb.append(',');
@@ -564,6 +756,7 @@ public class ParkingSystem {
             parkedBy.merge(group(v), 1, Integer::sum);
             if (v.isEv()) ev++;
         }
+        appendWaiting(sb);
         sb.append(",\"stats\":{\"parked\":").append(totalParked())
           .append(",\"capacity\":").append(capacity())
           .append(",\"ev\":").append(ev)
@@ -578,9 +771,29 @@ public class ParkingSystem {
         return sb.toString();
     }
 
+    // how many are waiting in each group, and the first cars in line
+    private void appendWaiting(StringBuilder sb) {
+        List<WaitingCar> line = waiting.inOrder();
+        Map<String, Integer> waitingBy = new LinkedHashMap<>();
+        for (String g : GROUPS) waitingBy.put(g, 0);
+        for (WaitingCar car : line) waitingBy.merge(group(car.getVehicle()), 1, Integer::sum);
+        sb.append(",\"waiting\":{\"count\":").append(line.size())
+          .append(",\"by\":").append(mapJson(waitingBy)).append(",\"cars\":[");
+        for (int i = 0; i < Math.min(line.size(), WAITING_SHOWN); i++) {
+            Vehicle v = line.get(i).getVehicle();
+            if (i > 0) sb.append(',');
+            sb.append("{\"plate\":").append(Json.str(v.getLicencePlate()))
+              .append(",\"type\":").append(Json.str(v.getClass().getSimpleName()))
+              .append(",\"designation\":").append(Json.str(v.getDesignation()))
+              .append(",\"ev\":").append(v.isEv())
+              .append(",\"handicapped\":").append(v.isHandicapped()).append('}');
+        }
+        sb.append("]}");
+    }
+
     private int capacity() {
         int n = 0;
-        for (int s : LOT_SIZES) n += s;
+        for (Lot lot : lots) n += lot.getSize();
         return n;
     }
 
@@ -602,6 +815,7 @@ public class ParkingSystem {
           .append(",\"section\":").append(Json.str(r.section))
           .append(",\"plate\":").append(Json.str(r.plate))
           .append(",\"canParkHere\":").append(r.canParkHere)
+          .append(",\"canWait\":").append(r.canWait)
           .append(",\"suggestions\":[");
         for (int i = 0; i < r.suggestions.size(); i++) {
             if (i > 0) sb.append(',');

@@ -25,11 +25,29 @@ public class IndexTree {
             // break the line into words, separated by spaces or tabs
             StringTokenizer words = new StringTokenizer(scanner.nextLine());
             while (words.hasMoreTokens()) {
-                addRecord(words.nextToken().toLowerCase(), lineNumber);
+                String word = lettersOnly(words.nextToken().toLowerCase());
+                // skip anything with no letters, like "2026" or "--"
+                if (!word.isEmpty()) {
+                    addRecord(word, lineNumber);
+                }
             }
             lineNumber++;
         }
         scanner.close();
+    }
+
+    // returns the word with everything except letters removed
+    private String lettersOnly(String word) {
+        final String alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < word.length(); i++) {
+            char c = word.charAt(i);
+            // indexOf gives -1 when c is not in the alphabet
+            if (alphabet.indexOf(c) != -1) {
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     /**
@@ -38,12 +56,22 @@ public class IndexTree {
      * @param line The line number it was found on
      */
     public void addRecord(String w, int line) {
-        // TODO
+        // the tree compares Words, so make one to search with
+        Word temp = new Word(w, line);
+        Word found = index.find(temp);
+
+        if (found == null) {
+            index.add(temp);
+        }
+        else {
+            // update the Word that is already in the tree, not temp
+            found.addOccurrence(line);
+        }
     }
 
     /** Prints the index in alphabetical order, one word per line. */
     public void printIndex() {
-        // TODO
+        index.printOrderedData();
     }
 
     /** One unique word, how many times it occurs, and the lines it is on. */
@@ -58,7 +86,10 @@ public class IndexTree {
          * @param line The line number it was found on
          */
         public Word(String w, int line) {
-            // TODO
+            this.w = w;
+            count = 1;
+            lines = new ArrayList<>();
+            lines.add(line);
         }
 
         /**
@@ -66,7 +97,10 @@ public class IndexTree {
          * @param line The line number it was found on
          */
         public void addOccurrence(int line) {
-            // TODO
+            if (!lines.contains(line)) {
+                lines.add(line);
+            }
+            count++; // counts every occurrence, even on the same line
         }
 
         /**
@@ -77,7 +111,7 @@ public class IndexTree {
          */
         @Override
         public int compareTo(Word o) {
-            return 0; // TODO
+            return w.compareTo(o.w);
         }
 
         /**
@@ -86,7 +120,15 @@ public class IndexTree {
          */
         @Override
         public String toString() {
-            return ""; // TODO
+            StringBuilder out = new StringBuilder(w + " (" + count + "): ");
+            for (int i = 0; i < lines.size(); i++) {
+                // no comma before the first line number
+                if (i > 0) {
+                    out.append(", ");
+                }
+                out.append(lines.get(i));
+            }
+            return out.toString();
         }
     }
 }

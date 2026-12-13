@@ -13,6 +13,9 @@ public class BinarySearchTree<E extends Comparable<E>> extends BinaryTree<E>
         super();
     }
 
+    // set by the add helper: true if the item was inserted
+    private boolean addBoolean;
+
     /**
      * Insert item where it belongs in the tree, using compareTo() at each
      * node to decide whether to go left or right.
@@ -20,19 +23,18 @@ public class BinarySearchTree<E extends Comparable<E>> extends BinaryTree<E>
      * @return true if the item is inserted, false if the
      *         item was already in the tree.
      */
-    private boolean addBoolean;
-
     public boolean add(E item) {
         root = add(root, item);
         return addBoolean;
     }
 
+    // adds item below localRoot and returns the root of that subtree
     private Node<E> add(Node<E> localRoot, E item) {
         if (localRoot == null) {
             addBoolean = true;                // found an empty spot, inserted
             return new Node<>(item);
         }
-        int  num = item.compareTo(localRoot.data);
+        int num = item.compareTo(localRoot.data);
         if (num < 0) {
             localRoot.left = add(localRoot.left, item);
         } else if (num > 0) {
@@ -54,19 +56,20 @@ public class BinarySearchTree<E extends Comparable<E>> extends BinaryTree<E>
         return find(root, target);
     }
 
-    private E find(Node<E> localRoot, E target){
-        if (localRoot == null){
+    // searches the subtree that starts at localRoot
+    private E find(Node<E> localRoot, E target) {
+        if (localRoot == null) {
             return null;
         }
         int num = target.compareTo(localRoot.data);
 
-        if (num < 0){
+        if (num < 0) {
             return find(localRoot.left, target);
         }
-        else if (num > 0){
+        else if (num > 0) {
             return find(localRoot.right, target);
         }
-        else if (num == 0){
+        else if (num == 0) {
             return localRoot.data;
         }
         return null;
@@ -81,6 +84,9 @@ public class BinarySearchTree<E extends Comparable<E>> extends BinaryTree<E>
         return find(target) != null;
     }
 
+    // set by the delete helper: the item that was removed, or null
+    private E deleteStoredItem;
+
     /**
      * Removes target from tree, maintaining the binary-search-tree
      * property.
@@ -90,13 +96,12 @@ public class BinarySearchTree<E extends Comparable<E>> extends BinaryTree<E>
      * null is returned.
      * @post target is not in the tree
      */
-    private E deleteStoredItem;
-
     public E delete(E target) {
         root = delete(root, target);
         return deleteStoredItem;
     }
 
+    // deletes target below localRoot and returns the root of that subtree
     private Node<E> delete(Node<E> localRoot, E target) {
         if (localRoot == null) {
             deleteStoredItem = null;                  // not in the tree
@@ -146,10 +151,22 @@ public class BinarySearchTree<E extends Comparable<E>> extends BinaryTree<E>
 
     /** Prints every item in order, one per line, using an inorder traversal. */
     public void printOrderedData() {
-        // TODO
+        printOrderedData(root);
+    }
+
+    // inorder traversal: left subtree, then this node, then right subtree
+    private void printOrderedData(Node<E> root) {
+        if (root == null) {
+            return;
+        }
+        if (root.left != null) {
+            printOrderedData(root.left);
+        }
+
+        System.out.println(root.data);
+
+        if (root.right != null) {
+            printOrderedData(root.right);
+        }
     }
 }
-
-
-
-

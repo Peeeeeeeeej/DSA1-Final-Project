@@ -18,7 +18,9 @@ const LOT_LAYOUT = [
   { x: 250, y: 375, w: 180, h: 115 }, // Lot 5 (60)
   { x: 265, y: 510, w: 165, h: 105 }, // Lot 6 (50)
   { x: 545, y: 375, w: 150, h: 92 },  // Lot 7 (40)
-  { x: 545, y: 492, w: 150, h: 92 }   // Lot 8 (40)
+  { x: 545, y: 492, w: 150, h: 92 },  // Lot 8 (40)
+  { x: 40,  y: 512, w: 200, h: 100 }, // Lot 9  (only with a dataset that has 9 or 10 lots)
+  { x: 725, y: 492, w: 240, h: 92 }   // Lot 10
 ];
 
 const BUILDINGS = [
@@ -30,6 +32,10 @@ const BUILDINGS = [
   { x: 40,  y: 512, w: 200, h: 100, name: "Arena" },
   { x: 725, y: 375, w: 240, h: 210, name: "Residence Halls" }
 ];
+
+// with more than 8 lots, the Arena makes way for Lot 9 and Residence Halls shrinks for Lot 10
+const BUILDINGS_10 = BUILDINGS.filter((b) => b.name !== "Arena")
+  .map((b) => (b.name === "Residence Halls" ? { ...b, h: 100 } : b));
 
 // Dev tab sliders: key -> settings. Each gets a big slider plus a number box.
 const DEV_ROWS = {
@@ -59,7 +65,7 @@ const PRESETS = {
   clear:    {}
 };
 
-let state = { version: -1, lots: [], log: [], stats: null, history: [], undo: null };
+let state = { version: -1, lots: [], log: [], stats: null, history: [], undo: null, waiting: null };
 let openLot = -1;        // lot shown in the dialog
 let pending = null;      // last park request (re-sent when the user picks a choice)
 let lastForm = { type: "Car", designation: "student", handicapped: false, ev: false };
@@ -89,10 +95,12 @@ async function refresh() {
   }
   renderMap();
   renderLog();
+  renderWaiting();
   renderOccupancy();
   renderStats();
   renderChart();
   renderUndo();
+  renderDataset();
   if (openLot >= 0) renderModalLot();
 }
 
@@ -143,7 +151,7 @@ function load(key, fallback) {
 
 // ---------- map ----------
 
-function drawBase(svg) {
+function drawBase(svg, buildings = BUILDINGS) {
   el("rect", { x: 0, y: 0, width: 1000, height: 640, class: "grass" }, svg);
   [[470, 20], [290, 300], [455, 300], [710, 600], [980, 310], [20, 310], [250, 625], [520, 625], [960, 620], [275, 495]]
     .forEach(([cx, cy]) => el("circle", { cx, cy, r: 9, class: "tree" }, svg));
@@ -153,7 +161,7 @@ function drawBase(svg) {
   el("path", { d: "M500 0V300M500 350V640", class: "road-line" }, svg);
   const t1 = el("text", { x: 60, y: 330, class: "road-label" }, svg); t1.textContent = "CAMPUS DRIVE";
   const t2 = el("text", { x: 510, y: 160, class: "road-label", transform: "rotate(90 510 160)" }, svg); t2.textContent = "UNIVERSITY AVE";
-  BUILDINGS.forEach((b) => {
+  buildings.forEach((b) => {
     el("rect", { x: b.x, y: b.y, width: b.w, height: b.h, rx: 6, class: "building" }, svg);
     const t = el("text", { x: b.x + b.w / 2, y: b.y + b.h / 2, class: "building-label" }, svg);
     t.textContent = b.name;
@@ -162,10 +170,13 @@ function drawBase(svg) {
 
 function renderMap() {
   const svg = $("map");
-  if (!svg.dataset.base) {
-    drawBase(svg);
-    svg.dataset.base = "1";
+  const base = state.lots.length > 8 ? "10" : "8";
+  if (svg.dataset.base !== base) {
+    svg.innerHTML = "";
+    drawBase(svg, base === "10" ? BUILDINGS_10 : BUILDINGS);
+    svg.dataset.base = base;
   }
+  svg.setAttribute("aria-label", `Campus map with ${state.lots.length} parking lots`);
   hideTooltip();
   svg.querySelectorAll(".lot").forEach((n) => n.remove());
 
@@ -356,6 +367,29 @@ function lotButtons(list, what) {
     `<button type="button" class="btn small" data-move="${s.lot}">Lot ${s.lot + 1} (${s.open} ${what})</button>`).join("");
 }
 
+// shown when nothing on campus fits the car. Keeps the plate so a random one doesn't change.
+function waitChoice(r) {
+  pending = { ...pending, plate: r.plate };
+  return `<p>Join the waiting list and the car will be parked when a space it can use opens up.</p>
+    <div class="choices"><button type="button" class="btn small primary" data-wait="1">Join waiting list</button></div>`;
+}
+
+async function joinWaiting() {
+  const { type, plate, designation, ev, handicapped } = pending;
+  try {
+    const r = await api("/api/wait", { type, plate, designation, ev, handicapped });
+    if (r.status !== "waiting") {
+      showParkMsg("err", `<p>${esc(r.message)}</p>`);
+      return;
+    }
+    toast(r.message);
+    closeModal();
+    await refresh();
+  } catch (e) {
+    showParkMsg("err", "<p>Couldn't reach the server. Is ParkingServer still running?</p>");
+  }
+}
+
 function handleParkResult(r) {
   if (r.status === "parked") {
     $("parkMsg").hidden = true;
@@ -378,7 +412,7 @@ function handleParkResult(r) {
   if (r.status === "full") {
     const others = r.suggestions.length
       ? `<p>These lots still have room for your car:</p><div class="choices">${lotButtons(r.suggestions, "open")}</div>`
-      : `<p>Every lot on campus is full for your car right now.</p>`;
+      : `<p>Every lot on campus is full for your car right now.</p>${r.canWait ? waitChoice(r) : ""}`;
     showParkMsg("warn", `<p><strong>${esc(r.message)}</strong></p>${others}`);
     refresh();
     return;
@@ -391,7 +425,11 @@ function handleParkResult(r) {
     if (r.canParkHere) html += `<button type="button" class="btn small primary" data-here="1">Use another space in Lot ${openLot + 1}</button>`;
     html += lotButtons(r.suggestions, "handicap open");
     html += `</div>`;
-    if (!r.canParkHere && !r.suggestions.length) html = `<p><strong>${esc(r.message)}</strong> No other spaces are open for your car anywhere on campus.</p>`;
+    if (!r.canParkHere && !r.suggestions.length) {
+      html = r.canWait
+        ? `<p><strong>${esc(r.message)}</strong> No other spaces are open for your car anywhere on campus.</p>${waitChoice(r)}`
+        : `<p><strong>${esc(r.message)}</strong> No handicap spaces are open, but another lot has a space your car can use. Choose "Park me anywhere".</p>`;
+    }
     showParkMsg("warn", html);
     refresh();
   }
@@ -407,6 +445,26 @@ async function leaveCar(plate, lotIdx) {
 }
 
 // ---------- side panel ----------
+
+function renderWaiting() {
+  const w = state.waiting;
+  if (!w) return;
+  $("waitCount").textContent = w.count ? `(${w.count})` : "";
+  $("waitList").innerHTML = w.count
+    ? w.cars.map((c, i) => `
+      <li><span class="w-pos">${i + 1}</span><span class="w-plate">${esc(c.plate)}</span>
+        <span class="w-icons">${icon(c.type.toLowerCase())}${chip(c.designation)}${c.handicapped ? chip("handicap") : ""}</span>
+        <button class="btn small" data-quit="${esc(c.plate)}" aria-label="Remove ${esc(c.plate)} from the waiting list">Remove</button></li>`).join("")
+      + (w.count > w.cars.length ? `<li class="muted">and ${w.count - w.cars.length} more</li>` : "")
+    : `<li class="muted">No one is waiting.</li>`;
+}
+
+async function quitWaiting(plate) {
+  if (!confirm(`Remove ${plate} from the waiting list?`)) return;
+  const r = await api("/api/leave", { plate });
+  toast(r.message);
+  await refresh();
+}
 
 function renderLog() {
   const ol = $("log");
@@ -447,19 +505,21 @@ function renderStats() {
   const tiles = [
     ["Cars parked", st.parked, `of ${st.capacity} spaces`],
     ["Campus full", pct + "%", `${st.capacity - st.parked} spaces open`],
-    ["Turned away", away, "no room anywhere"],
+    ["Waiting", state.waiting ? state.waiting.count : 0, "for a space to open"],
+    ["Turned away", away, "no room, didn't wait"],
     ["Most full lot", most >= 0 && st.parked ? "Lot " + (most + 1) : "None", most >= 0 && st.parked ? Math.round(mostPct * 100) + "% full" : "campus is empty"],
     ["EVs parked", st.ev, st.parked ? Math.round((st.ev / st.parked) * 100) + "% of cars" : "none yet"]
   ];
   $("metrics").innerHTML = tiles.map(([label, value, sub]) =>
     `<div class="metric"><div class="m-label">${label}</div><div class="m-value">${value}</div><div class="m-sub">${sub}</div></div>`).join("");
   $("groupTable").innerHTML =
-    `<tr><th>Group</th><th>Parked</th><th>Turned away</th></tr>` +
-    GROUPS.map((g) => `<tr><td><span class="gname">${chip(g)}${g === "handicap" ? "Handicapped" : LABELS[g]}</span></td><td>${st.parkedBy[g]}</td><td>${st.turnedAway[g]}</td></tr>`).join("");
+    `<tr><th>Group</th><th>Parked</th><th>Waiting</th><th>Turned away</th></tr>` +
+    GROUPS.map((g) => `<tr><td><span class="gname">${chip(g)}${g === "handicap" ? "Handicapped" : LABELS[g]}</span></td><td>${st.parkedBy[g]}</td><td>${state.waiting ? state.waiting.by[g] : 0}</td><td>${st.turnedAway[g]}</td></tr>`).join("");
   $("statsNote").textContent = "Turned away counts reset with Reset all lots";
 }
 
 function renderChart() {
+  if (state.stats) $("chartNote").textContent = `% of all ${state.stats.capacity} spaces taken after each change`;
   const svg = $("chart");
   svg.innerHTML = "";
   const W = 700, H = 220, L = 44, R = 12, T = 12, B = 28;
@@ -558,7 +618,7 @@ async function devAdd() {
   $("devAdd").disabled = true;
   try {
     const r = await api("/api/dev/add", params);
-    $("devResult").textContent = `Added ${r.added}: ${r.parked} parked, ${r.turnedAway} turned away.`;
+    $("devResult").textContent = `Added ${r.added}: ${r.parked} parked, ${r.waiting} on the waiting list.`;
     await refresh();
   } catch (e) {
     $("devResult").textContent = "Couldn't reach the server.";
@@ -571,15 +631,66 @@ async function devLeave() {
   const count = +$("s-leave").value;
   if (!count) { $("leaveDevResult").textContent = "Move the slider above 0 first."; return; }
   const r = await api("/api/dev/leave", { count });
-  $("leaveDevResult").textContent = r.left ? `${r.left} cars left. Use Undo to bring them back.` : "There are no parked cars to remove.";
+  $("leaveDevResult").textContent = r.left ? `${r.left} cars left${r.served ? ` and ${r.served} from the waiting list parked` : ""}. Use Undo to reverse this.` : "There are no parked cars to remove.";
   await refresh();
 }
 
 async function devReset() {
-  if (!confirm("Remove every car from every lot? This can't be undone.")) return;
+  if (!confirm("Remove every car from every lot and the waiting list? This can't be undone.")) return;
   await api("/api/dev/reset");
   $("devResult").textContent = "All lots are empty.";
   await refresh();
+}
+
+// ---------- Dev tab: dataset ----------
+
+const MAX_FILE = 2000000; // bytes
+
+function renderDataset() {
+  $("dataStandard").hidden = !state.datasetLots;
+  $("dataNote").textContent = state.datasetLots
+    ? `Using the dataset's ${state.lots.length} lots.`
+    : `Using the website's standard ${state.lots.length} lots.`;
+}
+
+// path = which server action to run; params = the CSV text, if any
+async function loadDataset(path, params = {}) {
+  const out = $("dataResult");
+  const busy = state.stats.parked + state.waiting.count;
+  if (busy && !confirm(`This replaces the ${busy} cars on campus now. It can't be undone. Continue?`)) return;
+  const buttons = document.querySelectorAll("#dataCard button");
+  buttons.forEach((b) => (b.disabled = true));
+  try {
+    const r = await api(path, params);
+    out.className = "result " + (r.status === "error" ? "err" : "ok");
+    out.textContent = r.status === "standard" ? "Back to the standard lots." : r.message;
+    await refresh();
+  } catch (e) {
+    out.className = "result err";
+    out.textContent = "Couldn't reach the server.";
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+  }
+}
+
+async function loadFiles() {
+  const out = $("dataResult");
+  const fail = (msg) => { out.className = "result err"; out.textContent = msg; };
+  const vehicles = $("fileVehicles").files[0], lots = $("fileLots").files[0];
+  if (!vehicles && !lots) return fail("Choose a vehicles file, a lots file, or both.");
+  for (const f of [vehicles, lots]) {
+    if (f && f.size > MAX_FILE) return fail(`${f.name} is too big (the limit is 2 MB).`);
+    if (f && !f.name.toLowerCase().endsWith(".csv")) return fail(`${f.name} isn't a .csv file.`);
+    if (f && !f.size) return fail(`${f.name} is empty.`);
+  }
+  const params = {};
+  try {
+    if (vehicles) params.vehicles = await vehicles.text();
+    if (lots) params.lots = await lots.text();
+  } catch (e) {
+    return fail("Couldn't read the file. Choose it again.");
+  }
+  await loadDataset("/api/dataset/load", params);
 }
 
 // ---------- theme and tabs ----------
@@ -649,6 +760,7 @@ function init() {
     const move = e.target.closest("[data-move]");
     const here = e.target.closest("[data-here]");
     const leave = e.target.closest("[data-leave]");
+    const wait = e.target.closest("[data-wait]");
     if (move && pending) {
       const lot = +move.dataset.move;
       openLot = lot;
@@ -656,9 +768,17 @@ function init() {
       submitPark({ ...pending, lot, mode: "" });
     } else if (here && pending) {
       submitPark({ ...pending, mode: "here" });
+    } else if (wait && pending) {
+      wait.disabled = true; // one click, one car
+      await joinWaiting();
     } else if (leave) {
       await leaveCar(leave.dataset.leave, openLot);
     }
+  });
+
+  $("waitList").addEventListener("click", (e) => {
+    const quit = e.target.closest("[data-quit]");
+    if (quit) quitWaiting(quit.dataset.quit);
   });
 
   $("searchForm").addEventListener("submit", async (e) => {
@@ -667,7 +787,7 @@ function init() {
     const out = $("searchResult");
     if (!plate) { out.className = "result err"; out.textContent = "Enter a plate first."; return; }
     const r = await api("/api/search", { plate });
-    out.className = "result " + (r.status === "found" ? "ok" : "err");
+    out.className = "result " + (r.status === "notFound" ? "err" : "ok");
     out.textContent = r.message;
     if (r.status === "found") { showView("map"); highlightLot(r.lot); }
   });
@@ -691,6 +811,9 @@ function init() {
   $("devAdd").addEventListener("click", devAdd);
   $("devLeave").addEventListener("click", devLeave);
   $("devReset").addEventListener("click", devReset);
+  $("dataProject").addEventListener("click", () => loadDataset("/api/dataset/project"));
+  $("dataFiles").addEventListener("click", loadFiles);
+  $("dataStandard").addEventListener("click", () => loadDataset("/api/dataset/standard"));
   updateDevOutputs();
 
   refresh();

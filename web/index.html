@@ -110,14 +110,40 @@
       <div class="card">
         <div class="card-head">
           <h2>Occupancy over time</h2>
-          <span class="muted small">% of all 500 spaces taken after each change</span>
+          <span class="muted small" id="chartNote"></span>
         </div>
         <div class="chart-wrap"><svg id="chart" viewBox="0 0 700 220" role="img" aria-label="Line chart of campus occupancy over time"></svg></div>
       </div>
 
+      <div class="card" id="dataCard">
+        <div class="card-head">
+          <h1>Dataset</h1>
+          <span class="muted small" id="dataNote"></span>
+        </div>
+        <p class="muted">Load cars and lots from CSV files. This replaces everything on campus. Cars arrive in file order, and any that don't fit join the waiting list.</p>
+        <div class="dev-grid">
+          <div class="dev-block">
+            <h2>Project dataset</h2>
+            <p class="muted small">vehicles.csv and lots.csv from src/Parking/data</p>
+            <button id="dataProject" class="btn primary">Load project dataset</button>
+          </div>
+          <div class="dev-block">
+            <h2>Your own files</h2>
+            <label class="file-row">Vehicles <input type="file" id="fileVehicles" accept=".csv"></label>
+            <label class="file-row">Lots <input type="file" id="fileLots" accept=".csv"></label>
+            <p class="muted small">You can load just one. Vehicles needs the columns licencePlate, type and designation (ev and handicapped are optional). Lots needs lotId and spaceType, with one row per space.</p>
+            <button id="dataFiles" class="btn">Load files</button>
+          </div>
+        </div>
+        <div class="dev-actions">
+          <button id="dataStandard" class="btn" hidden>Use standard lots</button>
+          <span id="dataResult" class="result" role="status"></span>
+        </div>
+      </div>
+
       <div class="card">
         <h1>Dev tools</h1>
-        <p class="muted">Add random cars with the project's rules (60% student, 25% faculty, 10% visitor, 5% service, 10% EV, 5% handicapped). Cars join an arrivals queue and each one goes to a random lot with room for it.</p>
+        <p class="muted">Add random cars with the project's rules (60% student, 25% faculty, 10% visitor, 5% service, 10% EV, 5% handicapped). Cars join an arrivals queue and each one goes to a random lot with room for it. If there isn't one, the car joins the waiting list.</p>
 
         <div class="presets">
           <span class="muted small">Presets</span>
@@ -153,7 +179,7 @@
 
       <div class="card">
         <h2><svg class="ico"><use href="#i-leave"/></svg>Random departures</h2>
-        <p class="muted small">Removes random parked cars, each through its lot's outgoing queue.</p>
+        <p class="muted small">Removes random parked cars, each through its lot's outgoing queue. Waiting cars take the open spaces.</p>
         <div class="dev-grid one">
           <div id="rowsLeave"></div>
         </div>
@@ -257,6 +283,11 @@
       <button class="btn wide" id="simSearch"><svg class="ico"><use href="#i-search"/></svg> Search for a random parked car</button>
     </div>
     <div class="card">
+      <h2>Waiting list <span class="muted" id="simWaitCount"></span></h2>
+      <p class="muted small">Cars that found campus full, in the order they'll be offered a space. Priority first, then longest wait.</p>
+      <ol id="simWaitList" class="wait-list"></ol>
+    </div>
+    <div class="card">
       <h2>Live stats</h2>
       <div class="metrics sim-metrics" id="simMetrics"></div>
       <p class="muted small" id="simChecked"></p>
@@ -284,6 +315,12 @@
         <button class="btn">Leave</button>
       </form>
       <p id="leaveResult" class="result" role="status"></p>
+    </div>
+
+    <div class="card">
+      <h2>Waiting list <span class="muted" id="waitCount"></span></h2>
+      <p class="muted small">Next in line first: handicapped, faculty, service, student, then visitor. Ties go to whoever joined first.</p>
+      <ol id="waitList" class="wait-list"></ol>
     </div>
 
     <div class="card log-card">

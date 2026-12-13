@@ -1,5 +1,5 @@
 // Simulation tab. The Java server (Simulation.java) runs every car through the team's Lot methods
-// and sends back a "trace" of the Lot.java lines that ran. This file only animates the cars and
+// and sends back a "trace" of the Lot.java and WaitingList.java lines that ran. This file only animates the cars and
 // plays those traces in the code panel. It reuses helpers from app.js ($, el, api, chip, esc,
 // drawBase, LOT_LAYOUT, LABELS, LAYOUT_SECTION, SECTIONS).
 
@@ -17,12 +17,19 @@
     { road: [340, 325], drive: [], gate: [340, 375] },
     { road: [500, 562], drive: [], gate: [430, 562] },
     { road: [500, 421], drive: [], gate: [545, 421] },
-    { road: [500, 538], drive: [], gate: [545, 538] }
+    { road: [500, 538], drive: [], gate: [545, 538] },
+    { road: [845, 325], drive: [], gate: [845, 375] }   // the waiting area (not a lot)
   ];
+  const WAIT = 8;                                       // its index in GATES
+  const WAIT_AREA = { x: 725, y: 375, w: 240, h: 84 };
+  const WAIT_COLS = 13, WAIT_ROWS = 4;                  // more cars than this become a "+N"
+  // the waiting area takes the top of Residence Halls
+  const SIM_BUILDINGS = BUILDINGS.map((b) => (b.name === "Residence Halls" ? { ...b, y: 471, h: 114 } : b));
   const DRIVEWAYS = [
     { x: 278, y: 118, w: 14, h: 190 }, { x: 520, y: 100, w: 25, h: 14 }, { x: 755, y: 96, w: 14, h: 210 },
     { x: 123, y: 345, w: 14, h: 30 }, { x: 333, y: 345, w: 14, h: 30 }, { x: 430, y: 555, w: 50, h: 14 },
-    { x: 520, y: 414, w: 25, h: 14 }, { x: 520, y: 531, w: 25, h: 14 }
+    { x: 520, y: 414, w: 25, h: 14 }, { x: 520, y: 531, w: 25, h: 14 },
+    { x: 838, y: 345, w: 14, h: 30 }
   ];
   const LANE = 12;          // cars drive on the right-hand side of the road
   const QUEUE_GAP = 16;     // space between queued cars
@@ -36,7 +43,7 @@
 
   const STYLES = {
     normal: { name: "Normal day", desc: "Cars arrive at a steady pace and stay a few hours, so the lots settle into a steady level." },
-    rush:   { name: "Morning rush / evening exit", desc: "A wave of arrivals from 7 to 9 AM fills lots: queues build and cars get redirected or turned away. Most leave between 4 and 6 PM." },
+    rush:   { name: "Morning rush / evening exit", desc: "A wave of arrivals from 7 to 9 AM fills lots: queues build, cars get redirected, and the waiting list grows if campus fills up. Most leave between 4 and 6 PM." },
     event:  { name: "Special event", desc: "From 10 AM to noon, mostly visitors flood in, filling visitor sections and spilling into general spaces." },
     focus:  { name: "Algorithm focus", desc: "One car at a time, slowly. The map waits on every line of code. Pause and use Step to go one line at a time while presenting." }
   };
@@ -55,6 +62,7 @@
     focusStep: 0, focusWait: 0,
     follow: null, autoFollow: null,
     trace: { cur: null, queue: [], timer: 0, method: null },
+    waitedMin: 0, waitedCars: 0,  // for the average wait
     log: [], lastRender: 0, lastT: 0
   };
   let chain = Promise.resolve();
@@ -149,6 +157,12 @@
     return { x: g[0] + ix * 9 + px * d, y: g[1] + iy * 9 + py * d, ang: Math.atan2(-py, -px) };
   }
 
+  // where the car at position 'idx' of the waiting list waits: left to right, top row first
+  function waitPoint(idx) {
+    const c = idx % WAIT_COLS, r = Math.floor(idx / WAIT_COLS);
+    return { x: WAIT_AREA.x + 18 + c * 17, y: WAIT_AREA.y + 32 + r * 13, ang: 0 };
+  }
+
   // stall rectangles inside each lot, in the same order as the lot's spaces
   function buildStalls(lot, size) {
     const p = LOT_LAYOUT[lot];
@@ -168,8 +182,11 @@
   function drawMap() {
     const svg = $("simMap");
     svg.innerHTML = "";
-    drawBase(svg);
+    drawBase(svg, SIM_BUILDINGS);
     DRIVEWAYS.forEach((d) => el("rect", { x: d.x, y: d.y, width: d.w, height: d.h, class: "road" }, svg));
+    el("rect", { x: WAIT_AREA.x, y: WAIT_AREA.y, width: WAIT_AREA.w, height: WAIT_AREA.h, rx: 10, class: "sim-wait-area" }, svg);
+    el("text", { x: WAIT_AREA.x + 9, y: WAIT_AREA.y + 17, class: "sim-lot-name" }, svg).textContent = "Waiting area";
+    S.waitText = el("text", { x: WAIT_AREA.x + WAIT_AREA.w - 9, y: WAIT_AREA.y + 17, class: "sim-lot-count" }, svg);
     S.lotLayer = el("g", {}, svg);
     S.carLayer = el("g", {}, svg);
     S.badgeLayer = el("g", { "pointer-events": "none" }, svg);
@@ -265,6 +282,7 @@
     S.inBusy = S.lots.map(() => false); S.outBusy = S.lots.map(() => false);
     S.enqueuing = S.lots.map(() => 0);
     S.focusStep = 0; S.focusWait = 0;
+    S.waitedMin = 0; S.waitedCars = 0;
     S.follow = null; S.autoFollow = null;
     S.trace = { cur: null, queue: [], timer: 0, method: null };
     S.log = [];
@@ -366,12 +384,44 @@
       car.path = makePath([pos, ...routeLotToLot(lot, r.toLot)]);
       car.s = 0;
       addLog(`${r.plate}: Lot ${lot + 1} full, sent to Lot ${r.toLot + 1}`);
+    } else if (r.status === "waiting") {
+      car.flag = null;
+      car.state = "toWait";
+      car.waitSince = S.simTime;
+      car.path = makePath([pos, ...routeLotToLot(lot, WAIT)]);
+      car.s = 0;
+      addLog(`${r.plate} joined the waiting list (number ${r.position})`);
     } else if (r.status === "turnedAway") {
       car.flag = "away";
       car.state = "leaving";
       car.path = makePath([pos, ...routeOut(lot, pick(ENTRANCES))]);
       car.s = 0;
-      addLog(`${r.plate} turned away: no room for it anywhere`);
+      addLog(`${r.plate} turned away`);
+    }
+  }
+
+  // a waiting car got a space: drive there from the waiting area
+  function driveToSpace(car) {
+    const st = S.lots[car.lot].stalls[car.space], g = GATES[car.lot].gate, [ix, iy] = inward(car.lot);
+    car.el.style.display = "";
+    car.state = "toStall";
+    car.path = makePath([[car.x, car.y], ...routeLotToLot(WAIT, car.lot),
+      [g[0] + ix * 10, g[1] + iy * 10], [st.x + st.w / 2, st.y + st.h / 2]]);
+    car.s = 0;
+  }
+
+  function serveCars(served) {
+    for (const s of served) {
+      addLog(`${s.plate} got a space from the waiting list: Lot ${s.lot + 1}, ${s.section} space ${s.space}`);
+      const car = S.cars.get(s.plate);
+      if (!car) continue;
+      S.waitedMin += S.simTime - car.waitSince;
+      S.waitedCars++;
+      car.lot = s.lot;
+      car.space = s.space;
+      // still on its way to the waiting area: let it get there first, so it stays on the road
+      if (car.state === "toWait") car.called = true;
+      else driveToSpace(car);
     }
   }
 
@@ -390,8 +440,10 @@
     S.outTimer[lot] = isFocus() ? 0 : GATE_OUT_MIN;
     if (!r || r.status !== "left") return;
     const car = S.cars.get(r.plate);
-    receiveTrace(r.plate, r.trace);
+    const shown = receiveTrace(r.plate, r.trace);
     addLog(`${r.plate} left Lot ${lot + 1} (space ${r.space} is free)`);
+    serveCars(r.served);
+    showServeTrace(r, shown);
     if (!car) return;
     car.state = "leaving";
     car.path = makePath([[car.x, car.y], ...routeOut(lot, pick(ENTRANCES))]);
@@ -428,7 +480,7 @@
   }
 
   function busyCars() {
-    for (const c of S.cars.values()) if (c.state !== "parked") return true;
+    for (const c of S.cars.values()) if (c.state === "waiting" ? !c.settled : c.state !== "parked") return true;
     return false;
   }
 
@@ -439,7 +491,8 @@
     S.focusWait = 0.4;
     const parked = [...S.cars.values()].filter((c) => c.state === "parked");
     const plan = ["arrive", "arrive", "arrive", "leave", "arrive", "search"];
-    const what = plan[S.focusStep++ % plan.length];
+    // once two cars are waiting, let one leave so the waiting list gets to run
+    const what = S.summary && S.summary.waiting.count >= 2 ? "leave" : plan[S.focusStep++ % plan.length];
     if (what === "leave" && parked.length) { pick(parked).leaveAt = S.simTime; return; }
     if (what === "search" && parked.length) { searchRandom(); return; }
     spawn(pickDesignation());
@@ -456,7 +509,7 @@
       focusTick(dt);
     } else {
       let spawned = 0;
-      const onRoad = [...S.cars.values()].filter((c) => c.state !== "parked").length;
+      const onRoad = [...S.cars.values()].filter((c) => c.state !== "parked" && c.state !== "waiting").length;
       while (S.simTime >= S.nextArrival && spawned < 3) {
         const r = Math.max(1, rate());
         S.nextArrival += (-Math.log(1 - Math.random()) * 60) / r;
@@ -469,6 +522,7 @@
     }
 
     const sum = S.summary;
+    const line = new Map(sum ? sum.waiting.plates.map((p, i) => [p, i]) : []); // plate -> place in line
     let exits = 0;
     for (const car of [...S.cars.values()]) {
       switch (car.state) {
@@ -482,6 +536,19 @@
           const idx = sum ? sum.lots[car.lot].incoming.indexOf(car.plate) : 0;
           glideTo(car, queuePoint(car.lot, 8 + Math.min(Math.max(idx, 0), QUEUE_SHOWN) * QUEUE_GAP), move);
           car.el.style.display = idx >= QUEUE_SHOWN ? "none" : "";
+          break;
+        }
+        case "toWait":
+          if (moveAlong(car, move)) {
+            if (car.called) { car.called = false; driveToSpace(car); } else car.state = "waiting";
+          }
+          break;
+        case "waiting": {
+          const idx = line.has(car.plate) ? line.get(car.plate) : Infinity;
+          const hide = idx >= WAIT_COLS * WAIT_ROWS;
+          car.el.style.display = hide ? "none" : "";
+          car.settled = hide || glideTo(car, waitPoint(idx), move * 0.5);
+          if (hide) continue;
           break;
         }
         case "toStall":
@@ -529,17 +596,30 @@
   const stepMs = () => (isFocus() ? 1700 : 750) / speed();
 
   function receiveTrace(plate, steps) {
-    if (!steps || !steps.length) return;
+    if (!steps || !steps.length) return false;
     const T = S.trace;
     let take;
     if (S.follow) take = plate === S.follow;
     else if (S.autoFollow) take = plate === S.autoFollow;
     else take = !traceBusy();
-    if (!take) return;
+    if (!take) return false;
     if (!S.follow) S.autoFollow = plate;
     if (T.queue.length > 6) T.queue.shift();
     T.queue.push({ plate, steps, idx: -1 });
     if (!T.cur) nextTrace();
+    return true;
+  }
+
+  // the waiting list runs right after a car leaves, so its steps follow that car's steps.
+  // 'shown' = the code panel is showing the car that left
+  function showServeTrace(r, shown) {
+    const steps = r.serveTrace, plates = r.served.map((s) => s.plate);
+    if (!steps.length) return;
+    if (plates.includes(S.follow)) { receiveTrace(S.follow, steps); return; }
+    if (S.follow || !shown) return;
+    S.autoFollow = null;
+    S.trace.queue.push({ plate: plates[0] || "Waiting list", steps, idx: -1 });
+    if (plates.length) S.autoFollow = plates[0];
   }
 
   function nextTrace() {
@@ -548,7 +628,7 @@
     T.timer = 0;
     if (!T.cur) {
       const c = S.autoFollow && S.cars.get(S.autoFollow);
-      if (!c || c.state === "parked") S.autoFollow = null;
+      if (!c || !["drive", "enqueuing", "queued", "toStall"].includes(c.state)) S.autoFollow = null;
       renderFollow();
       return;
     }
@@ -607,16 +687,16 @@
       box.querySelectorAll(".hl").forEach((n) => n.classList.remove("hl"));
       box.classList.toggle("dim", !!T.method);
       if (!T.method) {
-        box.innerHTML = `<div class="code-empty">No Lot.java code here: this step is the simulation deciding what happens next.</div>`;
+        box.innerHTML = `<div class="code-empty">No code to show here: this step is the simulation deciding what happens next.</div>`;
         $("codeMeta").textContent = "Simulation";
       } else {
-        $("codeMeta").textContent = "Simulation step (no Lot.java code)";
+        $("codeMeta").textContent = "Simulation step (no code to show)";
       }
       return;
     }
     box.classList.remove("dim");
     if (!src) {
-      box.innerHTML = `<div class="code-empty">Couldn't read Lot.java, so only the captions are shown.</div>`;
+      box.innerHTML = `<div class="code-empty">Couldn't read the Java file, so only the captions are shown.</div>`;
       return;
     }
     if (T.method !== method) {
@@ -624,7 +704,7 @@
       box.innerHTML = src.lines.map((l, i) =>
         `<div class="ln" data-line="${src.start + i}"><span class="no">${src.start + i}</span><span class="tx">${highlight(l)}</span></div>`).join("");
     }
-    $("codeMeta").textContent = `Lot.java · ${method}() · lines ${src.start}–${src.start + src.lines.length - 1}${line > 0 ? ` · now on line ${line}` : ""}`;
+    $("codeMeta").textContent = `${src.file} · ${method}() · lines ${src.start}–${src.start + src.lines.length - 1}${line > 0 ? ` · now on line ${line}` : ""}`;
     box.querySelectorAll(".hl").forEach((n) => n.classList.remove("hl"));
     const row = box.querySelector(`[data-line="${line}"]`);
     if (row) {
@@ -685,6 +765,10 @@
     const sum = S.summary;
     $("simClock").textContent = clock();
     if (!sum) return;
+    // parked cars aren't redrawn, so clear the blue circle here once a car isn't followed any more
+    S.carLayer.querySelectorAll(".followed").forEach((n) => {
+      if (n.dataset.plate !== S.follow && n.dataset.plate !== S.autoFollow) n.classList.remove("followed");
+    });
     const st = sum.stats;
     let size = 0;
     S.lots.forEach((lot, i) => {
@@ -702,9 +786,11 @@
     S.lots.forEach((lot, i) => lot.cells.forEach((cell, s) => cell.classList.toggle("taken", taken[i].has(s))));
 
     $("simSummary").textContent = `${st.parkedNow} of ${size} spaces taken · ${STYLES[S.style].name}`;
+    renderWaitingList(sum.waiting);
+    const avgWait = S.waitedCars ? duration(S.waitedMin / S.waitedCars) : "–";
     const tiles = [
       ["Arrived", st.arrived], ["Parked now", st.parkedNow], ["Overflow to general", st.overflow],
-      ["Redirected", st.redirected], ["Turned away", st.turnedAway], ["Left", st.left], ["Searches", st.searches]
+      ["Redirected", st.redirected], ["Joined waiting list", st.joinedWaiting], ["Average wait", avgWait], ["Turned away", st.turnedAway], ["Left", st.left], ["Searches", st.searches]
     ];
     $("simMetrics").innerHTML = tiles.map(([l, v]) => `<div class="metric"><div class="m-label">${l}</div><div class="m-value">${v}</div></div>`).join("");
     $("simChecked").textContent = st.lastChecked ? `Last step checked ${st.lastChecked} spaces (${st.lastCheckedWhat}).` : "";
@@ -725,6 +811,23 @@
       S.logDirty = false;
       $("simLog").innerHTML = S.log.length ? S.log.map((l) => `<li>${esc(l)}</li>`).join("") : `<li class="empty">Nothing yet.</li>`;
     }
+  }
+
+  const duration = (min) => (min < 60 ? Math.round(min) + " min" : (min / 60).toFixed(1) + " h");
+
+  const WAIT_ROWS_LISTED = 12; // rows in the side panel
+  function renderWaitingList(w) {
+    const extra = w.count - WAIT_COLS * WAIT_ROWS;
+    S.waitText.textContent = w.count ? w.count + (extra > 0 ? ` (+${extra} not shown)` : "") : "empty";
+    $("simWaitCount").textContent = w.count ? `(${w.count})` : "";
+    const rows = w.plates.slice(0, WAIT_ROWS_LISTED).map((plate, i) => {
+      const c = S.cars.get(plate);
+      const icons = c ? icon(c.type.toLowerCase()) + chip(c.desig) + (c.hc ? chip("handicap") : "") : "";
+      const time = c && c.waitSince != null ? duration(S.simTime - c.waitSince) : "";
+      return `<li><span class="w-pos">${i + 1}</span><span class="w-plate">${esc(plate)}</span><span class="w-icons">${icons}</span><span class="w-time">${time}</span></li>`;
+    });
+    if (w.count > rows.length) rows.push(`<li class="muted">and ${w.count - rows.length} more</li>`);
+    $("simWaitList").innerHTML = rows.join("") || `<li class="muted">No one is waiting.</li>`;
   }
 
   function showLotTip(e, i) {

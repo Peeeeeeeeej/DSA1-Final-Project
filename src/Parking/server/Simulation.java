@@ -3,6 +3,8 @@ package Parking.server;
 import Parking.Lots.Lot;
 import Parking.Lots.Space;
 import Parking.Vehicles.*;
+import Parking.waiting.WaitingCar;
+import Parking.waiting.WaitingList;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -14,14 +16,19 @@ import java.util.regex.Pattern;
 // through the team's Lot methods: addIncoming -> removeIncoming -> parkVehicle, isFull,
 // parkInSection for overflow, addOutgoing -> removeOutgoing, and searchByPlate.
 //
-// Every action also returns a "trace": the lines of Lot.java that ran, each with a plain-English
-// caption, so the page can walk through the real code one line at a time. Line numbers are found
-// by reading Lot.java itself, so they stay right if someone edits that file.
+// When campus is full for a car, it joins the WaitingList and gets a space when one opens up.
+//
+// Every action also returns a "trace": the lines of Lot.java and WaitingList.java that ran, each
+// with a plain-English caption, so the page can walk through the real code one line at a time. Line
+// numbers are found by reading those files, so they stay right if someone edits them.
 public class Simulation {
 
-    private static final String[] METHODS = {
+    private static final String[] LOT_METHODS = {
             "addIncoming", "removeIncoming", "isFull", "parkVehicle", "parkInSection",
             "addOutgoing", "removeOutgoing", "searchByPlate"};
+    private static final String[] WAITING_METHODS = {"add", "serve"};
+    private static final int MAX_WAITING = 300;  // the waiting area is full after this, so cars are turned away
+    private static final int WAITING_SHOWN = 60; // most waiting cars sent to the page at once
     private static final int MAX_REDIRECTS = 3;
 
     private final Random random = new Random();
@@ -37,30 +44,39 @@ public class Simulation {
     private final Map<String, Integer> redirects = new HashMap<>(); // plate -> times sent to another lot
     private final Set<String> ourPlates = new HashSet<>();          // plates this sim reserved
 
-    private int arrived, parkedEvents, redirected, turnedAway, left, searches, overflow;
+    private final WaitingList waiting = new WaitingList();          // cars with no space anywhere on campus
+
+    private int arrived, parkedEvents, redirected, turnedAway, left, searches, overflow, joinedWaiting, served;
     private int lastChecked = 0;
     private String lastCheckedWhat = "";
 
-    // Lot.java source, for showing the code
-    private final List<String> source = new ArrayList<>();
-    private final Map<String, int[]> methodRange = new LinkedHashMap<>(); // name -> {first, last} (0-based)
+    // the team's source code, for showing the lines that run
+    private static class MethodSource {
+        String file;
+        List<String> lines; // the whole file
+        int first, last;    // the method's lines (0-based)
+    }
+    private final Map<String, MethodSource> methods = new LinkedHashMap<>();
 
-    public Simulation(Path lotJava) {
-        loadSource(lotJava);
+    // srcDir = the project's src/Parking folder
+    public Simulation(Path srcDir) {
+        loadSource(srcDir.resolve("Lots/Lot.java"), LOT_METHODS);
+        loadSource(srcDir.resolve("waiting/WaitingList.java"), WAITING_METHODS);
         reset(0);
     }
 
-    // ---------- reading Lot.java ----------
+    // ---------- reading the source code ----------
 
-    private void loadSource(Path lotJava) {
+    private void loadSource(Path javaFile, String[] names) {
+        List<String> source = new ArrayList<>();
         try {
-            if (lotJava != null && Files.isRegularFile(lotJava)) {
-                source.addAll(Files.readAllLines(lotJava, StandardCharsets.UTF_8));
+            if (Files.isRegularFile(javaFile)) {
+                source.addAll(Files.readAllLines(javaFile, StandardCharsets.UTF_8));
             }
         } catch (Exception e) {
-            System.out.println("Simulation: couldn't read " + lotJava + " (" + e.getMessage() + ")");
+            System.out.println("Simulation: couldn't read " + javaFile + " (" + e.getMessage() + ")");
         }
-        for (String name : METHODS) {
+        for (String name : names) {
             Pattern header = Pattern.compile("^\\s*public\\b.*\\b" + name + "\\s*\\(");
             for (int i = 0; i < source.size(); i++) {
                 if (!header.matcher(source.get(i)).find()) continue;
@@ -74,17 +90,24 @@ public class Simulation {
                     }
                     if (opened && depth <= 0) { end = j; break; }
                 }
-                methodRange.put(name, new int[]{i, end});
+                MethodSource m = new MethodSource();
+                m.file = javaFile.getFileName().toString();
+                m.lines = source;
+                m.first = i;
+                m.last = end;
+                methods.put(name, m);
                 break;
             }
         }
     }
 
-    // 1-based line in Lot.java holding 'snippet' inside 'method', searching from line 'from' (0-based) on.
-    // "$last:" before the snippet means its last match in the method. -1 if Lot.java couldn't be read.
+    // 1-based line in the method's file holding 'snippet' inside 'method', searching from line 'from' (0-based) on.
+    // "$last:" before the snippet means its last match in the method. -1 if the file couldn't be read.
     private int findLine(String method, String snippet, int from) {
-        int[] r = methodRange.get(method);
-        if (r == null) return -1;
+        MethodSource m = methods.get(method);
+        if (m == null) return -1;
+        int[] r = {m.first, m.last};
+        List<String> source = m.lines;
         if (snippet.startsWith("$last:")) {
             String s = snippet.substring(6);
             for (int i = r[1]; i >= r[0]; i--) if (source.get(i).contains(s)) return i + 1;
@@ -97,15 +120,16 @@ public class Simulation {
     }
 
     public synchronized String sourceJson() {
-        StringBuilder sb = new StringBuilder("{\"file\":\"Lot.java\",\"methods\":{");
+        StringBuilder sb = new StringBuilder("{\"methods\":{");
         int n = 0;
-        for (Map.Entry<String, int[]> e : methodRange.entrySet()) {
+        for (Map.Entry<String, MethodSource> e : methods.entrySet()) {
             if (n++ > 0) sb.append(',');
-            int[] r = e.getValue();
-            sb.append(Json.str(e.getKey())).append(":{\"start\":").append(r[0] + 1).append(",\"lines\":[");
-            for (int i = r[0]; i <= r[1]; i++) {
-                if (i > r[0]) sb.append(',');
-                sb.append(Json.str(source.get(i)));
+            MethodSource m = e.getValue();
+            sb.append(Json.str(e.getKey())).append(":{\"file\":").append(Json.str(m.file))
+              .append(",\"start\":").append(m.first + 1).append(",\"lines\":[");
+            for (int i = m.first; i <= m.last; i++) {
+                if (i > m.first) sb.append(',');
+                sb.append(Json.str(m.lines.get(i)));
             }
             sb.append("]}");
         }
@@ -120,7 +144,7 @@ public class Simulation {
         private String lastMethod = null;
         private int lastLine = -1;
 
-        // a line of Lot.java that ran
+        // a line of Lot.java or WaitingList.java that ran
         void step(String method, String snippet, String caption) {
             int line = findLine(method, snippet, method.equals(lastMethod) ? lastLine - 1 : -1);
             add(method, line, caption);
@@ -128,7 +152,7 @@ public class Simulation {
             lastLine = line;
         }
 
-        // something the simulation itself decided (no Lot.java line)
+        // something the simulation itself decided (no line of the team's code)
         void note(String caption) {
             add(null, -1, caption);
             lastMethod = null;
@@ -360,7 +384,7 @@ public class Simulation {
             return parkedJson(v, lotIdx, idx, s, true, t);
         }
 
-        // no room here: send it to the lot with the most room for it, or turn it away
+        // no room here: send it to the lot with the most room for it, or to the waiting list if campus is full
         lotOf.remove(plate);
         int hops = redirects.getOrDefault(plate, 0);
         int best = -1, bestOpen = 0;
@@ -378,10 +402,21 @@ public class Simulation {
                     + ",\"trace\":" + t.json() + ",\"summary\":" + summaryJson() + "}";
         }
         redirects.remove(plate);
+        if (best < 0 && waiting.size() < MAX_WAITING) {
+            WaitingCar car = waiting.add(v);
+            joinedWaiting++;
+            int pos = waiting.position(car);
+            t.note("Every lot on campus is full for " + plate + ", so it joins the waiting list.");
+            t.step("add", "new WaitingCar(v, nextTicket++)", "add(v): " + plate + " gets the next ticket number. A lower ticket means it has waited longer.");
+            t.step("add", "heap.offer(car);", "offer(car) puts it in the priority queue, O(log n). Its priority is "
+                    + car.getPriority() + " (" + group(v) + "; 0 goes first), so it's number " + pos + " of " + waiting.size() + " in line.");
+            return "{\"status\":\"waiting\",\"plate\":" + Json.str(plate) + ",\"lot\":" + lotIdx + ",\"position\":" + pos
+                    + ",\"trace\":" + t.json() + ",\"summary\":" + summaryJson() + "}";
+        }
         Vehicle.releasePlate(plate);
         ourPlates.remove(plate);
         turnedAway++;
-        t.note(best < 0 ? "Every lot on campus is full for " + plate + ", so it is turned away and leaves campus."
+        t.note(best < 0 ? "Campus is full and " + MAX_WAITING + " cars are already waiting, so " + plate + " is turned away."
                 : plate + " has already been sent to " + MAX_REDIRECTS + " other lots, so it gives up and leaves campus.");
         return "{\"status\":\"turnedAway\",\"plate\":" + Json.str(plate) + ",\"lot\":" + lotIdx
                 + ",\"trace\":" + t.json() + ",\"summary\":" + summaryJson() + "}";
@@ -397,6 +432,77 @@ public class Simulation {
                 + ",\"section\":" + Json.str(section) + ",\"overflow\":" + overflowed
                 + ",\"trace\":" + t.json() + ",\"summary\":" + summaryJson() + "}";
     }
+
+    // ---------- waiting list ----------
+
+    // After a car leaves, offers the open spaces to the waiting cars in priority order. This runs after
+    // every departure, so no car waits while a space it can use is open. The car is parked right away,
+    // so nobody can take the space while it drives there.
+    // Returns the cars that got a space as JSON, and adds the steps to the trace.
+    private String serveWaiting(Trace t) {
+        StringBuilder out = new StringBuilder("[");
+        int open = 0;
+        for (Lot lot : lots) open += lot.getSize() - lot.countParked();
+        int[] skipped = {0};
+        List<WaitingCar> parked = waiting.serve(open, v -> {
+            String plate = v.getLicencePlate();
+            String[] found = new String[1];
+            int lotIdx = lotWithSpace(v, found);
+            if (lotIdx < 0) {
+                if (skipped[0]++ < 2) { // only the first few, so the walk-through stays short
+                    t.step("serve", "WaitingCar car = heap.poll();", "poll() takes the first car in line: " + plate + " (" + group(v) + ").");
+                    t.step("serve", "skipped.add(car);", "No open space is allowed for a " + group(v) + " car, so " + plate + " is set aside for now.");
+                }
+                return false;
+            }
+            if (skipped[0] > 2) {
+                t.step("serve", "skipped.add(car);", (skipped[0] - 2) + " more didn't fit and were set aside too.");
+            }
+            String section = found[0];
+            t.step("serve", "WaitingCar car = heap.poll();", "poll() takes the first car in line: " + plate + " (" + group(v) + ").");
+            t.step("serve", "if (tryPark.test(car.getVehicle()))", "Lot " + (lotIdx + 1) + " has an open " + section + " space that " + plate + " can use.");
+            int space = lots.get(lotIdx).parkInSection(v, section);
+            t.step("parkInSection", "return spaceIdx;", plate + " is given Lot " + (lotIdx + 1) + ", space " + space + ".");
+            if (out.length() > 1) out.append(',');
+            out.append("{\"plate\":").append(Json.str(plate)).append(",\"lot\":").append(lotIdx)
+               .append(",\"space\":").append(space).append(",\"section\":").append(Json.str(section)).append('}');
+            parkedCars.put(plate, v);
+            lotOf.put(plate, lotIdx);
+            parkedEvents++;
+            served++;
+            return true;
+        });
+        if (parked.isEmpty() && skipped[0] > 0) {
+            t.note("None of the " + skipped[0] + " waiting cars can use the open space" + (open == 1 ? "" : "s") + ".");
+        }
+        if (skipped[0] > 0) {
+            t.step("serve", "heap.addAll(skipped);", "Cars that were set aside go back with the same ticket, so they keep their place in line.");
+        }
+        return out.append(']').toString();
+    }
+
+    // the lot with the most open spaces in the best section this car can use (-1 if none);
+    // the section's name goes in section[0]
+    private int lotWithSpace(Vehicle v, String[] section) {
+        List<String> order = new ArrayList<>();
+        if (v.isHandicapped()) order.add("handicap");
+        order.add(v.getDesignation());
+        order.add("general");
+        for (String s : order) {
+            int best = -1, bestOpen = 0;
+            for (int i = 0; i < lots.size(); i++) {
+                int open = lots.get(i).openSpaces(s);
+                if (open > bestOpen) { best = i; bestOpen = open; }
+            }
+            if (best >= 0) {
+                section[0] = s;
+                return best;
+            }
+        }
+        return -1;
+    }
+
+    // ---------- leaving and searching ----------
 
     // a parked car's stay is over: it joins its lot's outgoing queue
     public synchronized String exitRequest(String plate) {
@@ -461,7 +567,10 @@ public class Simulation {
         Vehicle.releasePlate(plate);
         ourPlates.remove(plate);
         left++;
+        Trace serveTrace = new Trace();
+        String servedCars = serveWaiting(serveTrace);
         return "{\"status\":\"left\",\"plate\":" + Json.str(plate) + ",\"lot\":" + lotIdx + ",\"space\":" + space
+                + ",\"served\":" + servedCars + ",\"serveTrace\":" + serveTrace.json()
                 + ",\"trace\":" + t.json() + ",\"summary\":" + summaryJson() + "}";
     }
 
@@ -480,13 +589,13 @@ public class Simulation {
         t.note("Someone asks where " + plate + " is. The server's HashMap says Lot " + (lotIdx + 1)
                 + " in O(1), then the team's searchByPlate finds the space.");
         t.step("searchByPlate", "String searchPlate =", "searchByPlate: looking for plate " + plate + " in Lot " + (lotIdx + 1) + ".");
-        t.step("searchByPlate", "for(int i = 0; i<lotList.size(); i++)", "The loop visits every one of the "
-                + lot.getSize() + " spaces. It doesn't stop when it finds the car.");
+        t.step("searchByPlate", "for(int i = 0; i<lotList.size(); i++)", "The loop starts at space 0 and stops when it finds the car. The lot has "
+                + lot.getSize() + " spaces.");
         t.step("searchByPlate", "if(searchPlate.equals(testPlate))", "Compares each parked car's plate with " + plate + ".");
         t.step("searchByPlate", "found = \"Vehicle found in space \" + i;", "Match at space " + space + ".");
-        t.step("searchByPlate", "return found;", "Returns \"" + result + "\" after checking all " + lot.getSize()
-                + " spaces: O(n) every time.");
-        lastChecked = lot.getSize();
+        t.step("searchByPlate", "return found;", "Returns \"" + result + "\" after checking " + (space + 1) + " of "
+                + lot.getSize() + " spaces. O(n): the worst case is a car in the last space.");
+        lastChecked = space + 1;
         lastCheckedWhat = "searchByPlate loop";
         return "{\"status\":\"found\",\"plate\":" + Json.str(plate) + ",\"lot\":" + lotIdx + ",\"space\":" + space
                 + ",\"trace\":" + t.json() + ",\"summary\":" + summaryJson() + "}";
@@ -500,6 +609,8 @@ public class Simulation {
         parkedCars.clear();
         lotOf.clear();
         redirects.clear();
+        waiting.clear();
+        joinedWaiting = served = 0;
         arrived = parkedEvents = redirected = turnedAway = left = searches = overflow = 0;
         lastChecked = 0;
         lastCheckedWhat = "";
@@ -561,7 +672,23 @@ public class Simulation {
         }
         int parkedNow = 0;
         for (Lot lot : lots) parkedNow += lot.countParked();
-        sb.append("],\"stats\":{\"arrived\":").append(arrived)
+        List<WaitingCar> line = waiting.inOrder();
+        Map<String, Integer> waitingBy = new LinkedHashMap<>();
+        for (WaitingCar car : line) waitingBy.merge(group(car.getVehicle()), 1, Integer::sum);
+        sb.append("],\"waiting\":{\"count\":").append(line.size()).append(",\"by\":{");
+        int n = 0;
+        for (Map.Entry<String, Integer> e : waitingBy.entrySet()) {
+            if (n++ > 0) sb.append(',');
+            sb.append(Json.str(e.getKey())).append(':').append(e.getValue());
+        }
+        sb.append("},\"plates\":[");
+        for (int i = 0; i < Math.min(line.size(), WAITING_SHOWN); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(Json.str(line.get(i).getPlate()));
+        }
+        sb.append("]},\"stats\":{\"arrived\":").append(arrived)
+          .append(",\"joinedWaiting\":").append(joinedWaiting)
+          .append(",\"served\":").append(served)
           .append(",\"parkedNow\":").append(parkedNow)
           .append(",\"parked\":").append(parkedEvents)
           .append(",\"overflow\":").append(overflow)

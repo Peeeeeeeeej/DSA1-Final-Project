@@ -54,10 +54,16 @@ public class ParkingServer {
                                   f.getOrDefault("mode", ""));
             send(ex, 200, "application/json", ParkingSystem.resultJson(r));
         });
+        server.createContext("/api/wait", ex -> {
+            Map<String, String> f = form(ex);
+            ParkingSystem.Result r = system.joinWaiting(f.get("type"), f.get("plate"), f.get("designation"),
+                    "true".equals(f.get("ev")), "true".equals(f.get("handicapped")));
+            send(ex, 200, "application/json", ParkingSystem.resultJson(r));
+        });
         server.createContext("/api/undo", ex -> send(ex, 200, "application/json", ParkingSystem.resultJson(system.undo())));
         server.createContext("/api/dev/leave", ex -> {
-            int n = system.devLeave(clamp(toInt(form(ex).get("count"), 0)));
-            send(ex, 200, "application/json", "{\"left\":" + n + "}");
+            int[] res = system.devLeave(clamp(toInt(form(ex).get("count"), 0)));
+            send(ex, 200, "application/json", "{\"left\":" + res[0] + ",\"served\":" + res[1] + "}");
         });
         server.createContext("/api/leave", ex ->
                 send(ex, 200, "application/json", ParkingSystem.resultJson(system.leave(form(ex).get("plate")))));
@@ -72,14 +78,34 @@ public class ParkingServer {
             int[] mix = {clamp(toInt(f.get("car"), 75)), clamp(toInt(f.get("truck"), 15)), clamp(toInt(f.get("motorcycle"), 10))};
             int[] res = system.devAdd(clamp(toInt(f.get("total"), 0)), forced, clamp(toInt(f.get("handicapped"), 0)), mix);
             send(ex, 200, "application/json",
-                    "{\"added\":" + res[0] + ",\"parked\":" + res[1] + ",\"turnedAway\":" + res[2] + "}");
+                    "{\"added\":" + res[0] + ",\"parked\":" + res[1] + ",\"waiting\":" + res[2] + "}");
         });
         server.createContext("/api/dev/reset", ex -> {
             system.reset();
             send(ex, 200, "application/json", "{\"status\":\"reset\"}");
         });
+        // dataset: CSV text sent by the page, or the project's own files in src/Parking/data
+        Path srcDir = webDir.getParent().resolve("src/Parking");
+        server.createContext("/api/dataset/load", ex -> {
+            Map<String, String> f = form(ex);
+            send(ex, 200, "application/json", system.loadDataset(f.get("vehicles"), f.get("lots")));
+        });
+        server.createContext("/api/dataset/project", ex -> {
+            String json;
+            try {
+                json = system.loadDataset(Files.readString(srcDir.resolve("data/vehicles.csv")),
+                                          Files.readString(srcDir.resolve("data/lots.csv")));
+            } catch (IOException e) {
+                json = "{\"status\":\"error\",\"message\":\"Couldn't read vehicles.csv and lots.csv in src/Parking/data.\"}";
+            }
+            send(ex, 200, "application/json", json);
+        });
+        server.createContext("/api/dataset/standard", ex -> {
+            system.useStandardLots();
+            send(ex, 200, "application/json", "{\"status\":\"standard\"}");
+        });
         // Simulation tab: its own lots, separate from the map above
-        Simulation sim = new Simulation(webDir.getParent().resolve("src/Parking/Lots/Lot.java"));
+        Simulation sim = new Simulation(srcDir);
         server.createContext("/api/sim/source", ex -> send(ex, 200, "application/json", sim.sourceJson()));
         server.createContext("/api/sim/state", ex -> send(ex, 200, "application/json", sim.stateJson()));
         server.createContext("/api/sim/reset", ex -> {

@@ -14,7 +14,10 @@ DSA1-Final-Project/
 └── src/
     └── Parking/
         ├── data/
-        │   └── ParkingDataCreator.java
+        │   ├── ParkingDataCreator.java
+        │   ├── DatasetReader.java
+        │   ├── vehicles.csv
+        │   └── lots.csv
         ├── Lots/
         │   ├── Lot.java
         │   ├── Space.java
@@ -23,6 +26,9 @@ DSA1-Final-Project/
         │   ├── VisitorSpace.java
         │   ├── ServiceSpace.java
         │   └── HandicapSpace.java
+        ├── waiting/
+        │   ├── WaitingCar.java
+        │   └── WaitingList.java
         └── Vehicles/
             ├── Vehicle.java
             ├── Car.java
@@ -32,8 +38,9 @@ DSA1-Final-Project/
 
 | Package | Purpose |
 |---------|---------|
-| `Parking.data` | Generates the simulated dataset and exports it to CSV files. |
+| `Parking.data` | Generates the simulated dataset and exports it to CSV files, and reads CSV files back in for the website. |
 | `Parking.Lots` | Where vehicles park: parking lots and the different types of spaces. |
+| `Parking.waiting` | The priority waiting list for when campus is full. |
 | `Parking.Vehicles` | The vehicles being parked: the `Vehicle` base class and its subclasses. |
 
 ## Dataset
@@ -282,7 +289,7 @@ A browser GUI for the parking system. The Java code runs as a small local web se
 |------|---------|
 | `Parking.server.ParkingServer` | Starts the web server (Java's built-in `HttpServer`, no libraries) and serves `web/` |
 | `Parking.server.ParkingSystem` | The 8 lots (100, 80, 70, 60, 60, 50, 40, 40 spaces) and the park, leave, search and Dev rules |
-| `Parking.server.Simulation` | The Simulation tab's own 8 lots, and the trace of which `Lot.java` lines ran for each car |
+| `Parking.server.Simulation` | The Simulation tab's own 8 lots, and the trace of which `Lot.java` and `WaitingList.java` lines ran for each car |
 | `web/index.html`, `styles.css`, `app.js` | The map, hover popups, park form, Dev tab and light/dark mode |
 | `web/sim.js` | The Simulation tab: moving cars and the code walk-through |
 
@@ -292,6 +299,33 @@ Parking rules on the website:
 - A handicapped car uses handicap spaces. If they're full, the user chooses another space in the same lot or a different lot with open handicap spaces.
 - Plates are 6 characters (A-Z, 0-9) and unique. A blank plate gets a random one.
 - The Dev tab adds random cars with the project's random rules, each placed in a random lot with room.
+
+### Waiting list
+
+When no open space on campus fits a car, the page offers **Join waiting list**. Dev tab cars join automatically.
+
+| Class | Purpose |
+|------|---------|
+| `Parking.waiting.WaitingCar` | One waiting car. `compareTo` orders cars by priority, then by who joined first |
+| `Parking.waiting.WaitingList` | Java's `PriorityQueue` (a heap) of waiting cars |
+
+- **Priority:** handicapped, faculty, service, student, visitor.
+- Every time a car leaves, its space goes to the highest-priority waiting car **that can use it**. Cars that don't fit that space keep their place in line.
+- **Why a priority queue:** a plain queue only knows arrival order, and a sorted list is O(n) to add to.
+- **Big-O:** joining is O(log n). Serving is O(log n) when the first car fits, or O(n log n) if every car has to be checked. Finding or removing a plate is O(n).
+- **Undo** covers joining, leaving the list, and cars that were parked from it.
+- The Simulation tab has its own waiting list that works the same way.
+
+### Loading a dataset
+
+The **Dataset** card on the Dev tab fills the campus from CSV files, read by `Parking.data.DatasetReader`.
+
+- **Load project dataset** uses `vehicles.csv` and `lots.csv` from `src/Parking/data`. `ParkingDataCreator` writes new files to the project root instead, so load those with **Your own files**, or copy them into that folder.
+- **Your own files** takes a vehicles file, a lots file, or both, in the same format.
+- Cars arrive in file order, and any that don't fit join the waiting list.
+- Loading replaces every car on campus and can't be undone. If a file has a mistake, the page says which line and nothing changes.
+- Limits: 10 lots, 300 spaces per lot, and 5,000 vehicles.
+- **Use standard lots** goes back to the website's own 8 lots.
 
 Other website features:
 - **Undo** (top bar) reverses the last park, leave, Dev batch or Dev departure. It's a stack, so it undoes the newest action first. Reset can't be undone.
@@ -307,7 +341,10 @@ Other website features:
 An animated campus day that walks through the real code. It uses its own 8 lots, so it never changes the cars on the Map tab.
 - Cars drive in on the roads, wait in a lot's **incoming queue** at the gate, park in a stall, stay a while, wait in the **outgoing queue**, then drive off.
 - Every car goes through the `Lot` methods: `isFull` → `addIncoming` → `removeIncoming` → `parkVehicle`, then `parkInSection` for general overflow. Cars leave through `addOutgoing` → `removeOutgoing`, and now and then a random car is looked up with `searchByPlate`.
-- If a lot has no room, the car is sent to the lot with the most room for it, or turned away when the campus is full.
+- If a lot has no room, the car is sent to the lot with the most room for it, or to the waiting area when campus is full.
+- When a car leaves, its space goes to the first waiting car that can use it. The page shows the line and the average wait.
+- Cars are only turned away after being sent to too many lots, or when 300 cars are already waiting.
+- To see the waiting list quickly, use **Algorithm focus** with "Lots start full" at 100%.
 - The **code walk-through** shows the `Lot.java` method that's running, highlights the current line, and explains it in plain English (e.g. `filledStudent (12) >= nStudentSpaces (27)? false`). The server reads `Lot.java` itself to find the line numbers, so they stay right when the file changes. Click a car to follow it.
 - **Styles:** Normal day, Morning rush / evening exit, Special event (a wave of visitors), and Algorithm focus (one car at a time; the map waits for each line of code).
 - **Controls:** Play/Pause (space bar), Step (→ key, one line of code at a time), speed, arrivals per hour, average stay, and "lots start full" to try full lots straight away.
